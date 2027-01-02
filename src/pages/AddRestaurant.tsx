@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, ExternalLink, Globe, ImagePlus, Plus, UtensilsCrossed } from 'lucide-react';
 import { useLang } from '../context/LangContext';
 import { useStore } from '../context/StoreContext';
@@ -7,7 +7,6 @@ import { useStore } from '../context/StoreContext';
 export function AddRestaurant() {
   const { t, lang } = useLang();
   const { addRestaurant, restaurants } = useStore();
-  const navigate = useNavigate();
 
   const [nameDa, setNameDa] = useState('');
   const [namePs, setNamePs] = useState('');
@@ -24,6 +23,7 @@ export function AddRestaurant() {
   const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<{ slug: string; name: string } | null>(null);
 
   function handleLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -34,8 +34,9 @@ export function AddRestaurant() {
     reader.readAsDataURL(file);
   }
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError('');
 
     const nda = nameDa.trim() || nameEn.trim() || namePs.trim();
@@ -69,18 +70,28 @@ export function AddRestaurant() {
       return;
     }
 
-    addRestaurant({
-      slug: slug.trim(),
-      name: { da: nda, ps: nps, en: nen },
-      slogan: { da: sda, ps: sps, en: sen },
-      logoUrl: logoUrl.trim() || 'https://images.pexels.com/photos/32965430/pexels-photo-32965430.jpeg?auto=compress&cs=tinysrgb&w=640',
-      phone: phone.trim(),
-      address: { da: ada, ps: aps, en: aen },
-      ownerEmail: ownerEmail.trim(),
-      ownerPassword,
-    });
+    setSubmitting(true);
+    try {
+      const cleanSlug = slug.trim();
+      await addRestaurant({
+        slug: cleanSlug,
+        name: { da: nda, ps: nps, en: nen },
+        slogan: { da: sda, ps: sps, en: sen },
+        logoUrl:
+          logoUrl.trim() ||
+          'https://images.pexels.com/photos/32965430/pexels-photo-32965430.jpeg?auto=compress&cs=tinysrgb&w=640',
+        phone: phone.trim(),
+        address: { da: ada, ps: aps, en: aen },
+        ownerEmail: ownerEmail.trim(),
+        ownerPassword,
+      });
 
-    setDone({ slug: slug.trim(), name: nen });
+      setDone({ slug: cleanSlug, name: nen });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ثبت رستوران');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   if (done) {
@@ -200,7 +211,13 @@ export function AddRestaurant() {
                 <ImagePlus className="h-6 w-6" />
               </span>
             )}
-            <input className="field-input flex-1 min-w-48" dir="ltr" value={logoUrl.startsWith('data:') ? '' : logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://…" />
+            <input
+              className="field-input flex-1 min-w-48"
+              dir="ltr"
+              value={logoUrl.startsWith('data:') ? '' : logoUrl}
+              onChange={(e) => setLogoUrl(e.target.value)}
+              placeholder="https://…"
+            />
             <label className="btn-secondary cursor-pointer">
               <ImagePlus className="h-4 w-4" />
               {t('add.logoPreview')}
@@ -221,9 +238,9 @@ export function AddRestaurant() {
           </div>
         </div>
 
-        <button type="submit" className="btn-primary w-full !py-3 text-base">
+        <button type="submit" disabled={submitting} className="btn-primary w-full !py-3 text-base disabled:opacity-60">
           <UtensilsCrossed className="h-5 w-5" />
-          {t('add.submit')}
+          {submitting ? '...' : t('add.submit')}
         </button>
 
         <p className="flex items-center justify-center gap-1.5 text-center text-xs text-cream-300/50">

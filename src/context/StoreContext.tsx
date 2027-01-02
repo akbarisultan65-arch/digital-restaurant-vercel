@@ -46,6 +46,36 @@ export function uid(prefix: string): string {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+interface RestaurantRow {
+  id: string;
+  name: string | null;
+  slug: string;
+  default_lang?: string | null;
+  is_active?: boolean | null;
+  created_at?: string | null;
+}
+
+function mapRowToRestaurant(row: RestaurantRow, existing?: Restaurant): Restaurant {
+  const title = row.name || row.slug;
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: existing?.name ?? { da: title, ps: title, en: title },
+    slogan: existing?.slogan ?? { da: '', ps: '', en: '' },
+    logoUrl:
+      existing?.logoUrl ??
+      'https://images.pexels.com/photos/32965430/pexels-photo-32965430.jpeg?auto=compress&cs=tinysrgb&w=640',
+    phone: existing?.phone ?? '',
+    address: existing?.address ?? { da: '', ps: '', en: '' },
+    ownerEmail: existing?.ownerEmail ?? '',
+    ownerPassword: existing?.ownerPassword ?? '',
+    rating: existing?.rating ?? 4.5,
+    status: row.is_active === false ? 'suspended' : 'active',
+    subscriptionActive: row.is_active !== false,
+    createdAt: row.created_at ?? existing?.createdAt ?? new Date().toISOString(),
+  };
+}
+
 interface MenuItemRow {
   id: string;
   restaurant_id: string;
@@ -85,9 +115,10 @@ interface StoreValue {
   session: Session;
   addRestaurant: (
     r: Omit<Restaurant, 'id' | 'rating' | 'status' | 'subscriptionActive' | 'createdAt'>
-  ) => Restaurant;
+  ) => Promise<Restaurant>;
   updateRestaurant: (id: string, patch: Partial<Restaurant>) => void;
   setRestaurantStatus: (id: string, active: boolean) => void;
+  refreshRestaurants: () => Promise<void>;
   addMenuItem: (item: Omit<MenuItem, 'id'>) => Promise<void>;
   updateMenuItem: (id: string, patch: Partial<MenuItem>) => Promise<void>;
   deleteMenuItem: (id: string) => Promise<void>;
@@ -125,14 +156,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const ownerRestaurantId = session?.role === 'owner' ? session.restaurantId : '';
 
-  const refreshRemoteRestaurants = useCallback(async () => {
-    const { data, error } = await supabase.from('restaurants').select('id, slug');
-    if (error || !data) return;
+  const refreshRestaurants = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('restaurants')
+      .select('id, name, slug, default_lang, is_active, created_at')
+      .order('created_at', { ascending: false });
+
+    if (error || !data) {
+      if (error) console.error('خطا در خواندن restaurants از Supabase:', error.message);
+      return;
+    }
+
+    const rows = data as RestaurantRow[];
     const map: Record<string, string> = {};
-    for (const r of data as Array<{ id?: string; slug?: string }>) {
+    for (const r of rows) {
       if (r.id && r.slug) map[r.slug] = r.id;
     }
     setRemoteIdBySlug(map);
+
+    setRestaurants((prev) => {
+      const bySlug = new Map<string, Restaurant>();
+      for (const item of prev) bySlug.set(item.slug, item);
+
+      const remoteMapped = rows.map((row) => mapRowToRestaurant(row, bySlug.get(row.slug)));
+      const remoteSlugs = new Set(remoteMapped.map((r) => r.slug));
+
+      // حفظ موارد seed که هنوز در Supabase نیستند (اختیاری)
+      const extras = prev.filter((r) => !remoteSlugs.has(r.slug) && !UUID_REGEX.test(r.id));
+      return [...remoteMapped, ...extras];
+    });
   }, []);
 
   const resolveRestaurantUuid = useCallback(
@@ -167,6 +219,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           name: localRest.name?.da || localRest.name?.en || localRest.slug,
           slug: localRest.slug,
           default_lang: 'fa',
+          is_active: true,
         })
         .select('id, slug')
         .single();
@@ -232,27 +285,67 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void (async () => {
-      await refreshRemoteRestaurants();
+      await refreshRestaurants();
       await refreshMenuItems();
       await refreshOrders();
     })();
-  }, [refreshRemoteRestaurants, refreshMenuItems, refreshOrders]);
+  }, [refreshRestaurants, refreshMenuItems, refreshOrders]);
 
-  const addRestaurant: StoreValue['addRestaurant'] = useCallback((r) => {
-    const restaurant: Restaurant = {
-      ...r,
-      id: uid('rest'),
-      rating: 4.5,
-      status: 'active',
-      subscriptionActive: true,
-      createdAt: new Date().toISOString(),
-    };
-    setRestaurants((prev) => [...prev, restaurant]);
+  const addRestaurant: StoreValue['addRestaurant'] = useCallback(async (r) => {
+    const displayName = r.name?.da || r.name?.en || r.name?.ps || r.slug;
+
+    const { data, error } = await supabase
+      .from('restaurants')
+      .insert({
+        name: displayName,
+        slug: r.slug,
+        default_lang: 'fa',
+        is_active: true,
+      })
+      .select('id, name, slug, default_lang, is_active, created_at')
+      .single();
+
+    if (error) {
+      console.error('خطا در ثبت رستوران در Supabase:', error.message);
+      alert(`خطا در ثبت رستوران در دیتابیس: ${error.message}`);
+    }
+
+    const restaurant: Restaurant = data
+      ? {
+          ...mapRowToRestaurant(data as RestaurantRow),
+          name: r.name,
+          slogan: r.slogan,
+          logoUrl: r.logoUrl,
+          phone: r.phone,
+          address: r.address,
+          ownerEmail: r.ownerEmail,
+          ownerPassword: r.ownerPassword,
+        }
+      : {
+          ...r,
+          id: uid('rest'),
+          rating: 4.5,
+          status: 'active',
+          subscriptionActive: true,
+          createdAt: new Date().toISOString(),
+        };
+
+    setRestaurants((prev) => [restaurant, ...prev.filter((item) => item.slug !== restaurant.slug)]);
+    if (data?.id) {
+      setRemoteIdBySlug((prev) => ({ ...prev, [r.slug]: data.id }));
+    }
     return restaurant;
   }, []);
 
   const updateRestaurant: StoreValue['updateRestaurant'] = useCallback((id, patch) => {
     setRestaurants((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+
+    if (UUID_REGEX.test(id) && patch.name) {
+      const displayName = patch.name.da || patch.name.en || patch.name.ps;
+      if (displayName) {
+        void supabase.from('restaurants').update({ name: displayName }).eq('id', id);
+      }
+    }
   }, []);
 
   const setRestaurantStatus: StoreValue['setRestaurantStatus'] = useCallback((id, active) => {
@@ -263,6 +356,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           : r
       )
     );
+
+    if (UUID_REGEX.test(id)) {
+      void supabase.from('restaurants').update({ is_active: active }).eq('id', id);
+    }
   }, []);
 
   const addMenuItem: StoreValue['addMenuItem'] = useCallback(
@@ -547,6 +644,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addRestaurant,
       updateRestaurant,
       setRestaurantStatus,
+      refreshRestaurants,
       addMenuItem,
       updateMenuItem,
       deleteMenuItem,
@@ -573,6 +671,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addRestaurant,
       updateRestaurant,
       setRestaurantStatus,
+      refreshRestaurants,
       addMenuItem,
       updateMenuItem,
       deleteMenuItem,
