@@ -16,6 +16,8 @@ const KEY_TABLES = 'dr.tables';
 const KEY_ORDERS = 'dr.orders';
 const KEY_SESSION = 'dr.session';
 
+type OrderWithNote = Order & { note?: string };
+
 function load<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -26,9 +28,9 @@ function load<T>(key: string, fallback: T): T {
   }
 }
 
-function loadOrders(): Order[] {
-  const orders = load<Order[]>(KEY_ORDERS, seedOrders);
-  if (!Array.isArray(orders)) return seedOrders;
+function loadOrders(): OrderWithNote[] {
+  const orders = load<OrderWithNote[]>(KEY_ORDERS, seedOrders as OrderWithNote[]);
+  if (!Array.isArray(orders)) return seedOrders as OrderWithNote[];
   return orders.map((o) => ({ ...o, lines: Array.isArray(o?.lines) ? o.lines : [] }));
 }
 
@@ -107,11 +109,19 @@ function mapRowToMenuItem(row: MenuItemRow): MenuItem {
   };
 }
 
+function statusLabelFa(status: OrderStatus): string {
+  if (status === 'new') return 'در انتظار';
+  if (status === 'preparing') return 'در حال آماده‌سازی';
+  if (status === 'ready') return 'آماده';
+  if (status === 'delivered') return 'تحویل‌شده';
+  return String(status);
+}
+
 interface StoreValue {
   restaurants: Restaurant[];
   menuItems: MenuItem[];
   tables: Table[];
-  orders: Order[];
+  orders: OrderWithNote[];
   session: Session;
   addRestaurant: (
     r: Omit<Restaurant, 'id' | 'rating' | 'status' | 'subscriptionActive' | 'createdAt'>
@@ -126,14 +136,14 @@ interface StoreValue {
   refreshOrders: () => Promise<void>;
   addTable: (table: Omit<Table, 'id'>) => void;
   deleteTable: (id: string) => void;
-  placeOrder: (order: Omit<Order, 'id' | 'createdAt' | 'status'>) => Order;
+  placeOrder: (order: Omit<OrderWithNote, 'id' | 'createdAt' | 'status'>) => OrderWithNote;
   setOrderStatus: (id: string, status: OrderStatus) => void;
   login: (email: string, password: string) => 'ok' | 'invalid' | 'suspended';
   loginSuper: (email: string, password: string) => 'ok' | 'invalid';
   logout: () => void;
   restaurantBySlug: (slug: string) => Restaurant | undefined;
   itemsOf: (restaurantId: string) => MenuItem[];
-  ordersOf: (restaurantId: string) => Order[];
+  ordersOf: (restaurantId: string) => OrderWithNote[];
   tablesOf: (restaurantId: string) => Table[];
 }
 
@@ -146,7 +156,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [remoteIdBySlug, setRemoteIdBySlug] = useState<Record<string, string>>({});
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [tables, setTables] = useState<Table[]>(() => load(KEY_TABLES, seedTables));
-  const [orders, setOrders] = useState<Order[]>(() => loadOrders());
+  const [orders, setOrders] = useState<OrderWithNote[]>(() => loadOrders());
   const [session, setSession] = useState<Session>(() => load<Session>(KEY_SESSION, null));
 
   useEffect(() => save(KEY_RESTAURANTS, restaurants), [restaurants]);
@@ -181,7 +191,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const remoteMapped = rows.map((row) => mapRowToRestaurant(row, bySlug.get(row.slug)));
       const remoteSlugs = new Set(remoteMapped.map((r) => r.slug));
 
-      // حفظ موارد seed که هنوز در Supabase نیستند (اختیاری)
       const extras = prev.filter((r) => !remoteSlugs.has(r.slug) && !UUID_REGEX.test(r.id));
       return [...remoteMapped, ...extras];
     });
@@ -270,17 +279,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const mapped: Order[] = (data ?? []).map((row: any) => ({
-      id: String(row.id),
-      restaurantId: String(row.restaurant_id),
-      tableNumber: Number(row.table_number) || 0,
-      status: (row.status as OrderStatus) || 'new',
-      lines: Array.isArray(row.items) ? row.items : [],
-      total: Number(row.total_amount) || 0,
-      createdAt: row.created_at ?? new Date().toISOString(),
-    }));
+    setOrders((prev) => {
+      const prevNoteById = new Map<string, string>();
+      for (const o of prev) {
+        if (o.note) prevNoteById.set(o.id, o.note);
+      }
 
-    setOrders(mapped);
+      return (data ?? []).map((row: any) => {
+        const id = String(row.id);
+        const itemsArr = Array.isArray(row.items) ? row.items : [];
+        const noteFromRow =
+          typeof row?.note === 'string'
+            ? row.note
+            : typeof (itemsArr as any)?.note === 'string'
+              ? (itemsArr as any).note
+              : prevNoteById.get(id);
+
+        return {
+          id,
+          restaurantId: String(row.restaurant_id),
+          tableNumber: Number(row.table_number) || 0,
+          status: (row.status as OrderStatus) || 'new',
+          lines: itemsArr,
+          total: Number(row.total_amount) || 0,
+          createdAt: row.created_at ?? new Date().toISOString(),
+          ...(noteFromRow ? { note: noteFromRow } : {}),
+        };
+      });
+    });
   }, []);
 
   useEffect(() => {
@@ -290,6 +316,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await refreshOrders();
     })();
   }, [refreshRestaurants, refreshMenuItems, refreshOrders]);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel('orders-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'orders' },
+        () => {
+          void refreshOrders();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshOrders]);
 
   const addRestaurant: StoreValue['addRestaurant'] = useCallback(async (r) => {
     const displayName = r.name?.da || r.name?.en || r.name?.ps || r.slug;
@@ -448,11 +491,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const placeOrder: StoreValue['placeOrder'] = useCallback(
     (order) => {
-      const full: Order = {
+      const cleanNote = String(order.note ?? '').trim();
+      const full: OrderWithNote = {
         ...order,
         id: uid('ord'),
         status: 'new',
         createdAt: new Date().toISOString(),
+        ...(cleanNote ? { note: cleanNote } : {}),
       };
       setOrders((prev) => [full, ...prev]);
 
@@ -493,14 +538,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
 
         const dbOrderId = insertedOrder?.id ?? null;
+        if (dbOrderId && cleanNote) {
+          setOrders((prev) =>
+            prev.map((o) => (o.id === full.id ? { ...o, id: String(dbOrderId), note: cleanNote } : o))
+          );
+        }
+
         const roles = ['kitchen', 'canteen', 'waiter', 'cashier'];
+        const baseTitle = tableLabel === '0' ? 'سفارش جدید آنلاین' : `سفارش جدید - میز ${tableLabel}`;
+        const noteSuffix = cleanNote ? ` | یادداشت: ${cleanNote}` : '';
 
         const notifRows = roles.map((role) => ({
           restaurant_id: targetRestaurantId,
           order_id: dbOrderId,
           target_role: role,
-          title: tableLabel === '0' ? 'سفارش جدید آنلاین' : `سفارش جدید - میز ${tableLabel}`,
-          message: `سفارش جدید به مبلغ ${totalAmount} ثبت شد.`,
+          title: baseTitle,
+          message: `سفارش جدید به مبلغ ${totalAmount} ثبت شد.${noteSuffix}`,
           is_read: false,
         }));
 
@@ -519,6 +572,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const setOrderStatus: StoreValue['setOrderStatus'] = useCallback(
     (id, status) => {
+      const existingOrder = orders.find((o) => o.id === id);
+
       setOrders((prev) =>
         prev.map((o) =>
           o.id === id
@@ -532,27 +587,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       );
 
       void (async () => {
-        const { error } = await supabase.from('orders').update({ status }).eq('id', id);
-
-        if (error) {
-          console.error('خطا در بروزرسانی وضعیت سفارش:', error.message);
-          return;
+        if (UUID_REGEX.test(id)) {
+          const { error } = await supabase.from('orders').update({ status }).eq('id', id);
+          if (error) {
+            console.error('خطا در بروزرسانی وضعیت سفارش:', error.message);
+            return;
+          }
         }
 
-        const targetRestaurantId = await resolveRestaurantUuid(ownerRestaurantId);
+        const restaurantRef = existingOrder?.restaurantId || ownerRestaurantId;
+        const targetRestaurantId = await resolveRestaurantUuid(restaurantRef);
         if (targetRestaurantId) {
-          await supabase.from('notifications').insert({
-            restaurant_id: targetRestaurantId,
-            order_id: UUID_REGEX.test(id) ? id : null,
-            target_role: 'cashier',
-            title: 'تغییر وضعیت سفارش',
-            message: `وضعیت سفارش به «${status}» تغییر کرد.`,
-            is_read: false,
-          });
+          const tableText = existingOrder?.tableNumber ? `میز ${existingOrder.tableNumber}` : 'سفارش شما';
+          const statusFa = statusLabelFa(status);
+          const noteText = existingOrder?.note ? ` | یادداشت: ${existingOrder.note}` : '';
+
+          await supabase.from('notifications').insert([
+            {
+              restaurant_id: targetRestaurantId,
+              order_id: UUID_REGEX.test(id) ? id : null,
+              target_role: 'cashier',
+              title: `تغییر وضعیت - ${tableText}`,
+              message: `وضعیت سفارش به «${statusFa}» تغییر کرد.${noteText}`,
+              is_read: false,
+            },
+            {
+              restaurant_id: targetRestaurantId,
+              order_id: UUID_REGEX.test(id) ? id : null,
+              target_role: 'customer',
+              title: `${tableText}: ${statusFa}`,
+              message: `سفارش شما در وضعیت «${statusFa}» قرار گرفت.`,
+              is_read: false,
+            },
+          ]);
         }
+
+        await refreshOrders();
       })();
     },
-    [resolveRestaurantUuid, ownerRestaurantId]
+    [orders, resolveRestaurantUuid, ownerRestaurantId, refreshOrders]
   );
 
   const login: StoreValue['login'] = useCallback(
