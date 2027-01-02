@@ -540,12 +540,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const dbOrderId = insertedOrder?.id ?? null;
         if (dbOrderId && cleanNote) {
           setOrders((prev) =>
-            prev.map((o) => (o.id === full.id ? { ...o, id: String(dbOrderId), note: cleanNote } : o))
+            prev.map((o) =>
+              o.id === full.id ? { ...o, id: String(dbOrderId), note: cleanNote } : o
+            )
           );
         }
 
         const roles = ['kitchen', 'canteen', 'waiter', 'cashier'];
-        const baseTitle = tableLabel === '0' ? 'سفارش جدید آنلاین' : `سفارش جدید - میز ${tableLabel}`;
+        const baseTitle =
+          tableLabel === '0' ? 'سفارش جدید آنلاین' : `سفارش جدید - میز ${tableLabel}`;
         const noteSuffix = cleanNote ? ` | یادداشت: ${cleanNote}` : '';
 
         const notifRows = roles.map((role) => ({
@@ -572,10 +575,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const setOrderStatus: StoreValue['setOrderStatus'] = useCallback(
     (id, status) => {
-      const existingOrder = orders.find((o) => o.id === id);
+      let existingOrder: OrderWithNote | undefined;
 
-      setOrders((prev) =>
-        prev.map((o) =>
+      setOrders((prev) => {
+        existingOrder = prev.find((o) => o.id === id);
+        return prev.map((o) =>
           o.id === id
             ? {
                 ...o,
@@ -583,8 +587,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 deliveredAt: status === 'delivered' ? new Date().toISOString() : o.deliveredAt,
               }
             : o
-        )
-      );
+        );
+      });
 
       void (async () => {
         if (UUID_REGEX.test(id)) {
@@ -598,19 +602,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const restaurantRef = existingOrder?.restaurantId || ownerRestaurantId;
         const targetRestaurantId = await resolveRestaurantUuid(restaurantRef);
         if (targetRestaurantId) {
-          const tableText = existingOrder?.tableNumber ? `میز ${existingOrder.tableNumber}` : 'سفارش شما';
+          const tableText = existingOrder?.tableNumber
+            ? `میز ${existingOrder.tableNumber}`
+            : 'سفارش شما';
           const statusFa = statusLabelFa(status);
-          const noteText = existingOrder?.note ? ` | یادداشت: ${existingOrder.note}` : '';
 
           await supabase.from('notifications').insert([
-            {
-              restaurant_id: targetRestaurantId,
-              order_id: UUID_REGEX.test(id) ? id : null,
-              target_role: 'cashier',
-              title: `تغییر وضعیت - ${tableText}`,
-              message: `وضعیت سفارش به «${statusFa}» تغییر کرد.${noteText}`,
-              is_read: false,
-            },
             {
               restaurant_id: targetRestaurantId,
               order_id: UUID_REGEX.test(id) ? id : null,
@@ -625,7 +622,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await refreshOrders();
       })();
     },
-    [orders, resolveRestaurantUuid, ownerRestaurantId, refreshOrders]
+    [resolveRestaurantUuid, ownerRestaurantId, refreshOrders]
   );
 
   const login: StoreValue['login'] = useCallback(

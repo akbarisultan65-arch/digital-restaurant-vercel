@@ -5,6 +5,7 @@ import { LiveOrders } from '../components/LiveOrders';
 import { useLang } from '../context/LangContext';
 import { useStore } from '../context/StoreContext';
 import { useRoleNotifications } from '../useRoleNotifications';
+import type { OrderStatus } from '../types';
 
 export function StationView({ station }: { station: 'kitchen' | 'canteen' | 'waiter' }) {
   const { slug } = useParams<{ slug: string }>();
@@ -46,6 +47,10 @@ export function StationView({ station }: { station: 'kitchen' | 'canteen' | 'wai
       if (next) setSeenCount(notifications.length);
       return next;
     });
+  }
+
+  function handleStatusChange(orderId: string, status: OrderStatus) {
+    setOrderStatus(orderId, status);
   }
 
   if (!restaurant) {
@@ -131,11 +136,13 @@ export function StationView({ station }: { station: 'kitchen' | 'canteen' | 'wai
       <LiveOrders
         orders={orders}
         filterStation={station}
+        onStatusChange={handleStatusChange}
         onAdvance={(o) => {
           if (station === 'waiter') {
             setOrderStatus(o.id, 'delivered');
           } else {
-            const next = o.status === 'new' ? 'preparing' : o.status === 'preparing' ? 'ready' : 'delivered';
+            const next: OrderStatus =
+              o.status === 'new' ? 'preparing' : o.status === 'preparing' ? 'ready' : 'delivered';
             setOrderStatus(o.id, next);
           }
         }}
