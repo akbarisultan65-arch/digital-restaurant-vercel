@@ -7,7 +7,7 @@ import {
 import { useLang } from '../context/LangContext';
 import { useStore } from '../context/StoreContext';
 import { loc, formatPrice } from '../i18n';
-import type { Localized, MenuItem, Station } from '../types';
+import type { Localized, MenuItem, Order, OrderStatus, Station } from '../types';
 import { QRPanel } from '../components/QRPanel';
 import { LiveOrders } from '../components/LiveOrders';
 import { useRoleNotifications } from '../useRoleNotifications';
@@ -37,6 +37,12 @@ const blankForm: ItemForm = {
 const DEFAULT_FOOD_IMG =
   'https://images.pexels.com/photos/32965430/pexels-photo-32965430.jpeg?auto=compress&cs=tinysrgb&w=640';
 
+const ORDER_STATUS_BUTTONS: Array<{ value: OrderStatus; label: string }> = [
+  { value: 'new', label: 'در انتظار' },
+  { value: 'preparing', label: 'در حال آماده‌سازی' },
+  { value: 'ready', label: 'آماده' },
+];
+
 export function OwnerDashboard() {
   const { t, lang } = useLang();
   const {
@@ -51,14 +57,30 @@ export function OwnerDashboard() {
   const [form, setForm] = useState<ItemForm>(blankForm);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [seenCount, setSeenCount] = useState(0);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const myRestaurant =
     session?.role === 'owner' ? restaurants.find((r) => r.id === session.restaurantId) : undefined;
 
-  const notifications = useRoleNotifications(myRestaurant?.id || '', 'owner');
-  const unreadCount = Math.max(0, notifications.length - seenCount);
+  const rawNotifications = useRoleNotifications(myRestaurant?.id || '', 'owner');
+
+  const orders = myRestaurant ? ordersOf(myRestaurant.id) : [];
+
+  // یکتاسازی اعلان‌ها: برای هر سفارش فقط ۱ اعلان نمایش داده می‌شود
+  const uniqueNotifications = useMemo(() => {
+    const seen = new Map<string, (typeof rawNotifications)[number]>();
+    for (const n of rawNotifications) {
+      const key = n.order_id
+        ? `ord:${n.order_id}`
+        : `${n.title || ''}|${(n.message || '').split('—')[0].trim()}`;
+      if (!seen.has(key)) seen.set(key, n);
+    }
+    return [...seen.values()];
+  }, [rawNotifications]);
+
+  const unreadCount = Math.max(0, uniqueNotifications.length - seenCount);
 
   if (!session || session.role !== 'owner' || !myRestaurant) {
     return (
@@ -73,16 +95,30 @@ export function OwnerDashboard() {
   }
 
   const items = itemsOf(myRestaurant.id);
-  const orders = ordersOf(myRestaurant.id);
   const tables = tablesOf(myRestaurant.id);
   const suspended = myRestaurant.status === 'suspended';
+
+  const selectedOrder: Order | undefined = selectedOrderId
+    ? orders.find((o) => o.id === selectedOrderId)
+    : undefined;
 
   function toggleAlerts() {
     setAlertsOpen((prev) => {
       const next = !prev;
-      if (next) setSeenCount(notifications.length);
+      if (next) setSeenCount(uniqueNotifications.length);
       return next;
     });
+  }
+
+  function openOrderFromNotification(notif: (typeof uniqueNotifications)[number]) {
+    const matched =
+      (notif.order_id && orders.find((o) => o.id === notif.order_id)) ||
+      orders.find((o) => notif.title?.includes(String(o.tableNumber))) ||
+      orders[0];
+
+    setAlertsOpen(false);
+    setTab('orders');
+    if (matched) setSelectedOrderId(matched.id);
   }
 
   function openAdd() {
@@ -109,8 +145,7 @@ export function OwnerDashboard() {
 
   function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) return;
+    if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -215,37 +250,106 @@ export function OwnerDashboard() {
         </div>
       </div>
 
-      {/* Live notifications drawer */}
+      {/* Live notifications drawer (یک اعلان به‌ازای هر سفارش) */}
       {alertsOpen && (
         <div className="glass-card mb-6 rounded-3xl p-5 animate-fade-in">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-extrabold text-amber-300">
-              آخرین اعلان‌های زنده ({notifications.length})
+              اعلان‌های سفارش‌ها ({uniqueNotifications.length})
             </h2>
             <button type="button" onClick={() => setAlertsOpen(false)} className="btn-ghost !p-1.5">
               <X className="h-4 w-4" />
             </button>
           </div>
-          {notifications.length === 0 ? (
+          {uniqueNotifications.length === 0 ? (
             <p className="text-xs text-cream-300/60">هنوز اعلان جدیدی ثبت نشده است.</p>
           ) : (
             <div className="space-y-2">
-              {notifications.slice(0, 10).map((n, idx) => (
-                <div
-                  key={n.id || `${n.created_at || 'notif'}-${idx}`}
-                  className="flex items-start justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-xs"
+              {uniqueNotifications.slice(0, 15).map((n, idx) => (
+                <button
+                  key={n.id || `${n.order_id || 'notif'}-${idx}`}
+                  type="button"
+                  onClick={() => openOrderFromNotification(n)}
+                  className="flex w-full items-start justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-start text-xs transition hover:bg-white/[0.09]"
                 >
                   <div>
                     <p className="font-bold text-cream-100">{n.title || 'سفارش جدید'}</p>
                     {n.message && <p className="mt-0.5 text-cream-300/75">{n.message}</p>}
                   </div>
                   <span className="chip shrink-0 bg-amber-400/15 text-amber-300">
-                    {n.target_role || 'manager'}
+                    مشاهده و وضعیت
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* مودال جزئیات سفارش پس از کلیک روی اعلان */}
+      {selectedOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-fade-in">
+          <div
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={() => setSelectedOrderId(null)}
+          />
+          <div className="glass-card relative w-full max-w-md rounded-3xl p-6 animate-fade-up">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-amber-300">
+                جزئیات سفارش — میز {selectedOrder.tableNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderId(null)}
+                className="btn-ghost !p-1.5"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {(selectedOrder.lines ?? []).map((line, i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between rounded-xl bg-white/[0.05] px-3 py-2 text-sm"
+                >
+                  <span className="font-semibold">
+                    {typeof line?.name === 'string' ? line.name : loc(line?.name, lang)} ×{line?.quantity ?? 1}
+                  </span>
+                  <span className="text-xs text-amber-300">
+                    {formatPrice((line?.price ?? 0) * (line?.quantity ?? 1), lang)}
                   </span>
                 </div>
               ))}
             </div>
-          )}
+
+            {(selectedOrder as any).note && (
+              <p className="mt-3 rounded-xl bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                یادداشت: {(selectedOrder as any).note}
+              </p>
+            )}
+
+            <p className="mt-4 text-xs font-bold text-cream-200">تغییر وضعیت سفارش:</p>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {ORDER_STATUS_BUTTONS.map((st) => {
+                const active = selectedOrder.status === st.value;
+                return (
+                  <button
+                    key={st.value}
+                    type="button"
+                    onClick={() => setOrderStatus(selectedOrder.id, st.value)}
+                    className={`rounded-xl border px-2 py-2.5 text-xs font-extrabold transition ${
+                      active
+                        ? 'border-amber-400 bg-amber-400 text-ember-950'
+                        : 'border-white/15 bg-white/[0.05] text-cream-100 hover:bg-white/[0.12]'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -408,7 +512,6 @@ export function OwnerDashboard() {
                 </div>
               </div>
 
-              {/* Upload photo from device + Preview */}
               <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                 <input
                   ref={fileInputRef}
@@ -582,6 +685,7 @@ export function OwnerDashboard() {
           </div>
           <LiveOrders
             orders={orders}
+            onStatusChange={setOrderStatus}
             onAdvance={(o) => {
               const next =
                 o.status === 'new'
